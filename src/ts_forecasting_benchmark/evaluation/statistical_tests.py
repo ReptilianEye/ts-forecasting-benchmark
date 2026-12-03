@@ -59,6 +59,26 @@ def wilcoxon_test(losses_model1, losses_model2) -> dict[str, float]:
     return {"statistic": float(result.statistic), "pvalue": float(result.pvalue)}
 
 
+def diebold_mariano_window_test(losses_model1, losses_model2, max_lag: int) -> dict[str, float]:
+    """Compare mean losses on successive non-overlapping forecast blocks."""
+    first, second = _paired_samples(losses_model1, losses_model2)
+    n = len(first)
+    if not 0 <= max_lag < n:
+        raise ValueError("max_lag must be between zero and the sample size minus one")
+    delta = first - second
+    if np.all(delta == 0):
+        return {"statistic": 0.0, "pvalue": 1.0}
+    centered = delta - delta.mean()
+    variance = centered @ centered / n
+    for lag in range(1, max_lag + 1):
+        variance += 2 * (1 - lag / (max_lag + 1)) * (centered[lag:] @ centered[:-lag]) / n
+    if variance <= 0:
+        raise ValueError("DM test is undefined for zero loss-difference variance")
+    # One forecast block per origin in window time, so the HLN horizon is one.
+    statistic = delta.mean() / np.sqrt(variance / n) * np.sqrt((n - 1) / n)
+    return {"statistic": float(statistic), "pvalue": float(2 * stats.t.sf(abs(statistic), n - 1))}
+
+
 def friedman_nemenyi_test(scores: pd.DataFrame) -> dict:
     if not isinstance(scores, pd.DataFrame) or scores.shape[0] < 2 or scores.shape[1] < 3:
         raise ValueError("scores must be a DataFrame with at least 2 tasks and 3 models")
@@ -85,7 +105,9 @@ def friedman_nemenyi_test(scores: pd.DataFrame) -> dict:
     }
 
 
-def plot_critical_difference(scores: pd.DataFrame, alpha: float = 0.05, ax: Axes | None = None) -> Axes:
+def plot_critical_difference(
+    scores: pd.DataFrame, alpha: float = 0.05, ax: Axes | None = None
+) -> Axes:
     if not 0 < alpha < 1:
         raise ValueError("alpha must be between 0 and 1")
     result = friedman_nemenyi_test(scores)

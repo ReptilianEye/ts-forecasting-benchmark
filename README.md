@@ -124,6 +124,9 @@ Wyniki są zapisywane po każdym `(zbiór, horyzont)` do:
 Testy DM, Wilcoxona, Friedmana + Nemenyi i diagram CD są dostępne w module
 `evaluation`. Format danych i przykłady opisano w [docs/STATISTICAL_TESTS.md](docs/STATISTICAL_TESTS.md).
 
+Benchmark obsługuje też dziewiąty model, ETS. Dodatkowy przebieg i wyniki
+porównania dziewięciu modeli opisano w [uzupełnieniu raportu](docs/STATISTICAL_TESTS.md#wyniki-rozszerzonego-benchmarku).
+
 ---
 
 ## 📂 Gdzie co znaleźć? (Przewodnik po Strukturze)

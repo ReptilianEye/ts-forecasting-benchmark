@@ -14,6 +14,7 @@ from neuralforecast.models import NBEATS, NHITS, DLinear, PatchTST, iTransformer
 from pytorch_lightning.callbacks import Callback
 
 from ts_forecasting_benchmark.data import load_long_benchmark
+from ts_forecasting_benchmark.models.statistical import resolve_season_length, select_ets
 from ts_forecasting_benchmark.utils import get_device, set_seed
 
 MODELS = {
@@ -90,18 +91,23 @@ def objective(trial, model_name, frame, val_size, freq, args):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Tune neural models on validation MSE with Optuna")
+    parser = argparse.ArgumentParser(
+        description="Tune neural models with Optuna or select ETS on validation MSE"
+    )
     parser.add_argument("--dataset", default="ETTh1")
     parser.add_argument("--target", default="OT")
-    parser.add_argument("--models", nargs="+", choices=list(MODELS), default=list(MODELS))
+    parser.add_argument("--models", nargs="+", choices=[*MODELS, "ETS"], default=list(MODELS))
     parser.add_argument("--horizon", type=int, default=96)
     parser.add_argument("--n-trials", type=int, default=20)
     parser.add_argument("--max-steps", type=int, default=500)
     parser.add_argument("--val-check-steps", type=int, default=50)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--accelerator", choices=["cpu", "mps", "cuda"], default=get_device().type)
-    parser.add_argument("--output", type=Path, default=Path("configs/best_params.yaml"))
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.output is None:
+        filename = "ets_params.yaml" if set(args.models) == {"ETS"} else "best_params.yaml"
+        args.output = Path("configs") / filename
     if min(args.horizon, args.n_trials, args.max_steps, args.val_check_steps) < 1:
         parser.error("horizon, n-trials, max-steps and val-check-steps must be positive")
     return args
@@ -113,7 +119,7 @@ def main():
     data = load_long_benchmark(args.dataset, target_col=args.target, scale=True)
     if len(data.val_df) < args.horizon:
         raise ValueError("Validation split must contain at least one forecast horizon")
-    if len(data.train_df) < 512 + args.horizon:
+    if any(model in MODELS for model in args.models) and len(data.train_df) < 512 + args.horizon:
         raise ValueError("Training split is too short for the largest input window and horizon")
     frame = pd.concat([data.train_df, data.val_df], ignore_index=True)
     output = {
@@ -125,37 +131,49 @@ def main():
         "models": {},
     }
     for model_name in dict.fromkeys(args.models):
-        study = optuna.create_study(
-            direction="minimize",
-            sampler=optuna.samplers.TPESampler(seed=args.seed, n_startup_trials=5),
-            pruner=optuna.pruners.MedianPruner(
-                n_startup_trials=5,
-                n_warmup_steps=2 * min(args.val_check_steps, args.max_steps),
-            ),
-        )
-        study.optimize(
-            partial(
-                objective,
-                model_name=model_name,
-                frame=frame,
-                val_size=len(data.val_df),
-                freq=data.freq,
-                args=args,
-            ),
-            n_trials=args.n_trials,
-            gc_after_trial=True,
-        )
-        completed = study.get_trials(states=[optuna.trial.TrialState.COMPLETE])
-        if not completed:
-            raise RuntimeError(f"No completed trials for {model_name}; no configuration selected")
-        best = study.best_trial
-        output["models"][model_name] = {
-            "validation_mse": best.value,
-            "params": best.user_attrs["model_params"],
-        }
+        if model_name == "ETS":
+            params, loss = select_ets(
+                data.train_df["y"].to_numpy(),
+                data.val_df["y"].to_numpy(),
+                args.horizon,
+                resolve_season_length(args.dataset, data.freq),
+            )
+            output["models"][model_name] = {"validation_mse": loss, "params": params}
+        else:
+            study = optuna.create_study(
+                direction="minimize",
+                sampler=optuna.samplers.TPESampler(seed=args.seed, n_startup_trials=5),
+                pruner=optuna.pruners.MedianPruner(
+                    n_startup_trials=5,
+                    n_warmup_steps=2 * min(args.val_check_steps, args.max_steps),
+                ),
+            )
+            study.optimize(
+                partial(
+                    objective,
+                    model_name=model_name,
+                    frame=frame,
+                    val_size=len(data.val_df),
+                    freq=data.freq,
+                    args=args,
+                ),
+                n_trials=args.n_trials,
+                gc_after_trial=True,
+            )
+            completed = study.get_trials(states=[optuna.trial.TrialState.COMPLETE])
+            if not completed:
+                raise RuntimeError(
+                    f"No completed trials for {model_name}; no configuration selected"
+                )
+            best = study.best_trial
+            output["models"][model_name] = {
+                "validation_mse": best.value,
+                "params": best.user_attrs["model_params"],
+            }
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(yaml.safe_dump(output, sort_keys=False), encoding="utf-8")
-        print(f"{model_name}: validation MSE={best.value:.6f}; saved to {args.output}")
+        loss = output["models"][model_name]["validation_mse"]
+        print(f"{model_name}: validation MSE={loss:.6f}; saved to {args.output}")
 
 
 if __name__ == "__main__":
