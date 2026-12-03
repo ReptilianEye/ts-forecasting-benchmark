@@ -2,7 +2,7 @@
 """Full LTSF Benchmark Runner (Issue #4).
 
 Runs multi-dataset, multi-horizon rolling-window evaluation across four model paradigms:
-1. Statistical Baselines (StatsForecast): SeasonalNaive, AutoARIMA
+1. Statistical Baselines (StatsForecast): SeasonalNaive, AutoARIMA, ETS
 2. Deep Learning MLP / Linear (NeuralForecast): N-HiTS, DLinear, N-BEATS
 3. Deep Learning Attention / Transformers (NeuralForecast): PatchTST, iTransformer
 4. Foundation Model Zero-Shot (Chronos): Chronos-Bolt
@@ -33,14 +33,13 @@ from statsforecast import StatsForecast
 from statsforecast.models import AutoARIMA, SeasonalNaive
 
 from ts_forecasting_benchmark.data import (
-    SEASON_LENGTHS,
-    SPLIT_CONFIGS,
     RollingWindow,
     generate_rolling_windows,
     load_long_benchmark,
 )
 from ts_forecasting_benchmark.evaluation import compute_metrics
 from ts_forecasting_benchmark.models.neural import get_neural_models
+from ts_forecasting_benchmark.models.statistical import fit_ets, resolve_season_length, select_ets
 from ts_forecasting_benchmark.utils import get_device, set_seed
 
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -52,6 +51,7 @@ CANONICAL_HORIZONS = [96, 192, 336, 720]
 ALL_MODELS = [
     "SeasonalNaive",
     "AutoARIMA",
+    "ETS",
     "N-HiTS",
     "DLinear",
     "N-BEATS",
@@ -138,14 +138,6 @@ def parse_args() -> argparse.Namespace:
         help="Skip (dataset, horizon, model) combinations already present in full_benchmark_results.csv",
     )
     return parser.parse_args()
-
-
-def _resolve_season_length(dataset_name: str, freq: str) -> int:
-    cfg_lookup = {k.lower(): v for k, v in SPLIT_CONFIGS.items()}
-    cfg = cfg_lookup.get(dataset_name.lower(), {})
-    if "season_length" in cfg:
-        return int(cfg["season_length"])
-    return int(SEASON_LENGTHS.get(freq, 24))
 
 
 def _evaluate_window_predictions(
@@ -503,6 +495,12 @@ def run_chronos_for_horizon(
     return s_row, w_r, r_r
 
 
+def save_checkpoint(rows, path):
+    temporary = path.with_suffix(".csv.tmp")
+    pd.DataFrame(rows).to_csv(temporary, index=False)
+    temporary.replace(path)
+
+
 def main() -> None:
     args = parse_args()
     set_seed(args.seed)
@@ -522,10 +520,16 @@ def main() -> None:
     if args.resume and summary_csv.exists():
         existing_df = pd.read_csv(summary_csv)
         summary_rows = existing_df.to_dict("records")
-        for r in summary_rows:
-            completed_keys.add((str(r["Dataset"]), int(r["Horizon"]), str(r["Model"]).lower()))
         if window_csv.exists():
-            window_rows = pd.read_csv(window_csv).to_dict("records")
+            saved = pd.read_csv(window_csv)
+            window_rows = saved.to_dict("records")
+            counts = saved.groupby(["Dataset", "Horizon", "Model"])["Window_Idx"].agg(
+                ["size", "nunique"]
+            )
+            for r in summary_rows:
+                key = (r["Dataset"], r["Horizon"], r["Model"])
+                if key in counts.index and (counts.loc[key] == r["Num_Windows"]).all():
+                    completed_keys.add((key[0], key[1], key[2].lower()))
         print(
             f"Resuming benchmark with {len(completed_keys)} completed (dataset, horizon, model) entries."
         )
@@ -563,7 +567,7 @@ def main() -> None:
         print("\n" + "-" * 80)
         print(f"📂 DATASET: {dataset} (Target: {args.target})")
         data = load_long_benchmark(dataset, target_col=args.target, scale=True)
-        season_len = _resolve_season_length(dataset, data.freq)
+        season_len = resolve_season_length(dataset, data.freq)
         train_val_df = (
             pd.concat([data.train_df, data.val_df], ignore_index=True)
             .sort_values("ds")
@@ -594,10 +598,22 @@ def main() -> None:
                 continue
 
             pending_lower = {m.lower() for m in pending_models}
+
+            def keep_previous(row, dataset=dataset, horizon=horizon, pending_lower=pending_lower):
+                return (
+                    row["Dataset"] != dataset
+                    or row["Horizon"] != horizon
+                    or row["Model"].lower() not in pending_lower
+                )
+
+            summary_rows = [r for r in summary_rows if keep_previous(r)]
+            window_rows = [r for r in window_rows if keep_previous(r)]
             horizon_residuals: list[dict[str, Any]] = []
             res_file = residuals_dir / f"residuals_{dataset}_H{horizon}.csv"
             if args.resume and res_file.exists():
-                horizon_residuals = pd.read_csv(res_file).to_dict("records")
+                horizon_residuals = [
+                    r for r in pd.read_csv(res_file).to_dict("records") if keep_previous(r)
+                ]
 
             # 1. Statistical models
             stat_s, stat_w, stat_r = run_statistical_models(
@@ -611,6 +627,32 @@ def main() -> None:
             summary_rows.extend(stat_s)
             window_rows.extend(stat_w)
             horizon_residuals.extend(stat_r)
+
+            if "ets" in pending_lower:
+                params, validation_mse = select_ets(
+                    data.train_df["y"].to_numpy(), data.val_df["y"].to_numpy(), horizon, season_len
+                )
+                print(f"    ETS validation MSE: {validation_mse:.4f}, parameters: {params}")
+                start = time.perf_counter()
+                fitted = [fit_ets(win.context_df["y"].to_numpy(), **params) for win in windows]
+                fit_time = time.perf_counter() - start
+                start = time.perf_counter()
+                predictions = [model.predict(h=horizon)["mean"] for model in fitted]
+                infer_time = time.perf_counter() - start
+                summary, metrics, residuals = _evaluate_window_predictions(
+                    dataset,
+                    horizon,
+                    "ETS",
+                    "Statistical",
+                    False,
+                    windows,
+                    predictions,
+                    fit_time,
+                    infer_time,
+                )
+                summary_rows.append(summary)
+                window_rows.extend(metrics)
+                horizon_residuals.extend(residuals)
 
             # 2. NeuralForecast models
             s_n, w_n, r_n = run_neural_models_for_horizon(
@@ -642,10 +684,10 @@ def main() -> None:
                     print(f"    ❌ Error running Chronos-Bolt on {dataset} H={horizon}: {exc}")
 
             # Checkpoint results after each (dataset, horizon)
-            pd.DataFrame(summary_rows).to_csv(summary_csv, index=False)
-            pd.DataFrame(window_rows).to_csv(window_csv, index=False)
             if horizon_residuals:
-                pd.DataFrame(horizon_residuals).to_csv(res_file, index=False)
+                save_checkpoint(horizon_residuals, res_file)
+            save_checkpoint(window_rows, window_csv)
+            save_checkpoint(summary_rows, summary_csv)
 
     print("\n" + "=" * 80)
     print("🏆 FULL LTSF BENCHMARK COMPLETED")
