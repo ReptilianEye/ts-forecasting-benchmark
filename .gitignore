@@ -52,6 +52,7 @@ lightning_logs/
 results/**/*.pth
 results/**/*.ckpt
 results/metrics/residuals/*.csv
+results/metrics/ets/residuals/*.csv
 results/logs/*.log
 !results/**/.gitkeep
 
