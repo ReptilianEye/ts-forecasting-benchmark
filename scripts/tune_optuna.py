@@ -14,6 +14,7 @@ from neuralforecast.models import NBEATS, NHITS, DLinear, PatchTST, iTransformer
 from pytorch_lightning.callbacks import Callback
 
 from ts_forecasting_benchmark.data import load_long_benchmark
+from ts_forecasting_benchmark.models.ml import ML_MODELS, evaluate_ml_validation
 from ts_forecasting_benchmark.models.statistical import resolve_season_length, select_ets
 from ts_forecasting_benchmark.utils import get_device, set_seed
 
@@ -90,23 +91,82 @@ def objective(trial, model_name, frame, val_size, freq, args):
     return float(nf.models[0].valid_trajectories[-1][1])
 
 
+def suggest_ml_params(trial, model_name):
+    params = {
+        "lag_profile": trial.suggest_categorical(
+            "lag_profile", ["compact", "seasonal", "extended"]
+        ),
+        "use_lag_transforms": trial.suggest_categorical("use_lag_transforms", [True, False]),
+        "target_transform": trial.suggest_categorical("target_transform", ["none", "diff_1"]),
+    }
+    if model_name == "LightGBM":
+        params.update(
+            {
+                "n_estimators": trial.suggest_int("n_estimators", 100, 400, step=50),
+                "learning_rate": trial.suggest_float("learning_rate", 1e-2, 2e-1, log=True),
+                "num_leaves": trial.suggest_int("num_leaves", 15, 63),
+                "min_child_samples": trial.suggest_int("min_child_samples", 10, 100),
+                "colsample_bytree": trial.suggest_float("colsample_bytree", 0.6, 1.0),
+                "reg_lambda": trial.suggest_float("reg_lambda", 1e-3, 10.0, log=True),
+            }
+        )
+    elif model_name == "Ridge":
+        params["alpha"] = trial.suggest_float("alpha", 1e-3, 1e4, log=True)
+    return params
+
+
+def objective_ml(trial, model_name, data, freq, season_length, args):
+    params = suggest_ml_params(trial, model_name)
+    trial.set_user_attr("model_params", params)
+    loss = evaluate_ml_validation(
+        train_df=data.train_df,
+        val_df=data.val_df,
+        horizon=args.horizon,
+        freq=freq,
+        season_length=season_length,
+        model_name=model_name,
+        params=params,
+        strategy=args.ml_strategy,
+        seed=args.seed,
+    )
+    if not np.isfinite(loss):
+        raise optuna.TrialPruned("Non-finite validation MSE")
+    return loss
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Tune neural models with Optuna or select ETS on validation MSE"
+        description="Tune neural or ML models with Optuna, or select ETS on validation MSE"
     )
     parser.add_argument("--dataset", default="ETTh1")
     parser.add_argument("--target", default="OT")
-    parser.add_argument("--models", nargs="+", choices=[*MODELS, "ETS"], default=list(MODELS))
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=[*MODELS, "ETS", *ML_MODELS],
+        default=list(MODELS),
+    )
     parser.add_argument("--horizon", type=int, default=96)
     parser.add_argument("--n-trials", type=int, default=20)
     parser.add_argument("--max-steps", type=int, default=500)
     parser.add_argument("--val-check-steps", type=int, default=50)
+    parser.add_argument(
+        "--ml-strategy",
+        choices=["direct", "recursive"],
+        default="direct",
+        help="Multi-step forecasting strategy for mlforecast models",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--accelerator", choices=["cpu", "mps", "cuda"], default=get_device().type)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.output is None:
-        filename = "ets_params.yaml" if set(args.models) == {"ETS"} else "best_params.yaml"
+        if set(args.models) == {"ETS"}:
+            filename = "ets_params.yaml"
+        elif set(args.models) <= set(ML_MODELS):
+            filename = "ml_params.yaml"
+        else:
+            filename = "best_params.yaml"
         args.output = Path("configs") / filename
     if min(args.horizon, args.n_trials, args.max_steps, args.val_check_steps) < 1:
         parser.error("horizon, n-trials, max-steps and val-check-steps must be positive")
@@ -122,6 +182,7 @@ def main():
     if any(model in MODELS for model in args.models) and len(data.train_df) < 512 + args.horizon:
         raise ValueError("Training split is too short for the largest input window and horizon")
     frame = pd.concat([data.train_df, data.val_df], ignore_index=True)
+    season_length = resolve_season_length(args.dataset, data.freq)
     output = {
         "dataset": args.dataset,
         "target": args.target,
@@ -136,9 +197,37 @@ def main():
                 data.train_df["y"].to_numpy(),
                 data.val_df["y"].to_numpy(),
                 args.horizon,
-                resolve_season_length(args.dataset, data.freq),
+                season_length,
             )
             output["models"][model_name] = {"validation_mse": loss, "params": params}
+        elif model_name in ML_MODELS:
+            study = optuna.create_study(
+                direction="minimize",
+                sampler=optuna.samplers.TPESampler(seed=args.seed, n_startup_trials=5),
+            )
+            study.optimize(
+                partial(
+                    objective_ml,
+                    model_name=model_name,
+                    data=data,
+                    freq=data.freq,
+                    season_length=season_length,
+                    args=args,
+                ),
+                n_trials=args.n_trials,
+                gc_after_trial=True,
+            )
+            completed = study.get_trials(states=[optuna.trial.TrialState.COMPLETE])
+            if not completed:
+                raise RuntimeError(
+                    f"No completed trials for {model_name}; no configuration selected"
+                )
+            best = study.best_trial
+            output["models"][model_name] = {
+                "validation_mse": best.value,
+                "strategy": args.ml_strategy,
+                "params": best.user_attrs["model_params"],
+            }
         else:
             study = optuna.create_study(
                 direction="minimize",

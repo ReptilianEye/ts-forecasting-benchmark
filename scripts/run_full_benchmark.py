@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Full LTSF Benchmark Runner (Issue #4).
 
-Runs multi-dataset, multi-horizon rolling-window evaluation across four model paradigms:
+Runs multi-dataset, multi-horizon rolling-window evaluation across five model paradigms:
 1. Statistical Baselines (StatsForecast): SeasonalNaive, AutoARIMA, ETS
 2. Deep Learning MLP / Linear (NeuralForecast): N-HiTS, DLinear, N-BEATS
 3. Deep Learning Attention / Transformers (NeuralForecast): PatchTST, iTransformer
 4. Foundation Model Zero-Shot (Chronos): Chronos-Bolt
+5. Classical ML (MLForecast): LightGBM, Ridge
 
 Datasets: ETTh1, ETTm1, Weather, Electricity
 Horizons: H in {96, 192, 336, 720}
@@ -38,6 +39,13 @@ from ts_forecasting_benchmark.data import (
     load_long_benchmark,
 )
 from ts_forecasting_benchmark.evaluation import compute_metrics
+from ts_forecasting_benchmark.models.ml import (
+    ML_MODELS,
+    build_mlforecast,
+    fit_mlforecast,
+    load_ml_params,
+    predict_rolling_windows,
+)
 from ts_forecasting_benchmark.models.neural import get_neural_models
 from ts_forecasting_benchmark.models.statistical import fit_ets, resolve_season_length, select_ets
 from ts_forecasting_benchmark.utils import get_device, set_seed
@@ -58,6 +66,8 @@ ALL_MODELS = [
     "PatchTST",
     "iTransformer",
     "Chronos-Bolt",
+    "LightGBM",
+    "Ridge",
 ]
 
 
@@ -112,6 +122,18 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=Path("configs/best_params.yaml"),
         help="Path to Optuna tuned hyperparameters YAML",
+    )
+    parser.add_argument(
+        "--ml-params",
+        type=Path,
+        default=Path("configs/ml_params.yaml"),
+        help="Path to Optuna tuned ML hyperparameters YAML",
+    )
+    parser.add_argument(
+        "--ml-strategy",
+        choices=["direct", "recursive"],
+        default="direct",
+        help="Multi-step forecasting strategy for mlforecast models",
     )
     parser.add_argument(
         "--accelerator",
@@ -450,6 +472,69 @@ def run_neural_models_for_horizon(
     return summaries, win_rows, res_rows
 
 
+def run_ml_models_for_horizon(
+    dataset: str,
+    horizon: int,
+    freq: str,
+    season_length: int,
+    train_val_df: pd.DataFrame,
+    windows: Sequence[RollingWindow],
+    args: argparse.Namespace,
+    requested_models: set[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    summaries, win_rows, res_rows = [], [], []
+    tuned_by_model = load_ml_params(args.ml_params)
+
+    for model_name in ML_MODELS:
+        if model_name.lower() not in requested_models:
+            continue
+        params = tuned_by_model.get(model_name, {})
+        try:
+            mlf, min_context = build_mlforecast(
+                model_name=model_name,
+                freq=freq,
+                season_length=season_length,
+                params=params,
+                seed=args.seed,
+            )
+            t_fit0 = time.perf_counter()
+            fit_mlforecast(mlf, train_val_df, horizon=horizon, strategy=args.ml_strategy)
+            fit_time = time.perf_counter() - t_fit0
+
+            t_inf0 = time.perf_counter()
+            win_preds = predict_rolling_windows(
+                mlf=mlf,
+                windows=windows,
+                horizon=horizon,
+                model_name=model_name,
+                min_context=min_context,
+            )
+            infer_time = time.perf_counter() - t_inf0
+
+            s_row, w_r, r_r = _evaluate_window_predictions(
+                dataset=dataset,
+                horizon=horizon,
+                model_name=model_name,
+                paradigm="Classical ML",
+                zero_shot=False,
+                windows=windows,
+                window_preds=win_preds,
+                fit_time_s=fit_time,
+                infer_time_s=infer_time,
+            )
+            summaries.append(s_row)
+            win_rows.extend(w_r)
+            res_rows.extend(r_r)
+            print(
+                f"    ✅ {model_name:15s} -> MSE: {s_row['MSE']:.4f} | MAE: {s_row['MAE']:.4f} "
+                f"(fit {fit_time:.2f}s + infer {infer_time:.2f}s, {args.ml_strategy})"
+            )
+        except Exception as exc:
+            print(f"    ❌ Error running {model_name} on {dataset} H={horizon}: {exc}")
+
+    return summaries, win_rows, res_rows
+
+
 def run_chronos_for_horizon(
     pipeline: Any,
     dataset: str,
@@ -682,6 +767,21 @@ def main() -> None:
                     horizon_residuals.extend(c_r)
                 except Exception as exc:
                     print(f"    ❌ Error running Chronos-Bolt on {dataset} H={horizon}: {exc}")
+
+            # 4. Classical ML models (MLForecast)
+            s_ml, w_ml, r_ml = run_ml_models_for_horizon(
+                dataset=dataset,
+                horizon=horizon,
+                freq=data.freq,
+                season_length=season_len,
+                train_val_df=train_val_df,
+                windows=windows,
+                args=args,
+                requested_models=pending_lower,
+            )
+            summary_rows.extend(s_ml)
+            window_rows.extend(w_ml)
+            horizon_residuals.extend(r_ml)
 
             # Checkpoint results after each (dataset, horizon)
             if horizon_residuals:
