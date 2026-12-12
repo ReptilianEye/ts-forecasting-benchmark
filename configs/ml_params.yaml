@@ -1,0 +1,27 @@
+dataset: ETTh1
+target: OT
+horizon: 96
+loss: MSE
+seed: 42
+models:
+  LightGBM:
+    validation_mse: 0.070708541680449
+    strategy: direct
+    params:
+      lag_profile: extended
+      use_lag_transforms: false
+      target_transform: diff_1
+      n_estimators: 100
+      learning_rate: 0.016914542350239738
+      num_leaves: 48
+      min_child_samples: 43
+      colsample_bytree: 0.7955493741486398
+      reg_lambda: 0.04178361421771218
+  Ridge:
+    validation_mse: 0.0715651820011674
+    strategy: direct
+    params:
+      lag_profile: extended
+      use_lag_transforms: false
+      target_transform: diff_1
+      alpha: 879.0178530752205
