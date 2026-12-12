@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Full LTSF Benchmark Runner (Issue #4).
 
-Runs multi-dataset, multi-horizon rolling-window evaluation across four model paradigms:
+Runs multi-dataset, multi-horizon rolling-window evaluation across five model paradigms:
 1. Statistical Baselines (StatsForecast): SeasonalNaive, AutoARIMA, ETS
 2. Deep Learning MLP / Linear (NeuralForecast): N-HiTS, DLinear, N-BEATS
 3. Deep Learning Attention / Transformers (NeuralForecast): PatchTST, iTransformer
-4. Foundation Model Zero-Shot (Chronos): Chronos-Bolt
+4. Deep Learning Hamiltonian Inter-Period Refinement (NeurIPS 2026): HAMSTAR
+5. Foundation Model Zero-Shot (Chronos): Chronos-Bolt
 
 Datasets: ETTh1, ETTm1, Weather, Electricity
 Horizons: H in {96, 192, 336, 720}
@@ -33,11 +34,13 @@ from statsforecast import StatsForecast
 from statsforecast.models import AutoARIMA, SeasonalNaive
 
 from ts_forecasting_benchmark.data import (
+    LongBenchmarkData,
     RollingWindow,
     generate_rolling_windows,
     load_long_benchmark,
 )
 from ts_forecasting_benchmark.evaluation import compute_metrics
+from ts_forecasting_benchmark.models.hamstar import fit_hamstar, get_hamstar_config, predict_hamstar
 from ts_forecasting_benchmark.models.neural import get_neural_models
 from ts_forecasting_benchmark.models.statistical import fit_ets, resolve_season_length, select_ets
 from ts_forecasting_benchmark.utils import get_device, set_seed
@@ -57,6 +60,7 @@ ALL_MODELS = [
     "N-BEATS",
     "PatchTST",
     "iTransformer",
+    "HAMSTAR",
     "Chronos-Bolt",
 ]
 
@@ -124,6 +128,24 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="amazon/chronos-bolt-mini",
         help="HuggingFace model ID for Chronos-Bolt",
+    )
+    parser.add_argument(
+        "--hamstar-seq-len",
+        type=int,
+        default=720,
+        help="Lookback window length (L) for HAMSTAR",
+    )
+    parser.add_argument(
+        "--hamstar-epochs",
+        type=int,
+        default=30,
+        help="Maximum training epochs for HAMSTAR",
+    )
+    parser.add_argument(
+        "--hamstar-patience",
+        type=int,
+        default=10,
+        help="Early-stopping patience for HAMSTAR",
     )
     parser.add_argument(
         "--output-dir",
@@ -450,6 +472,65 @@ def run_neural_models_for_horizon(
     return summaries, win_rows, res_rows
 
 
+def run_hamstar_for_horizon(
+    dataset: str,
+    horizon: int,
+    season_length: int,
+    data: LongBenchmarkData,
+    windows: Sequence[RollingWindow],
+    args: argparse.Namespace,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    cfg = get_hamstar_config(
+        dataset=dataset,
+        horizon=horizon,
+        period_len=season_length,
+        seq_len=args.hamstar_seq_len,
+        train_epochs=args.hamstar_epochs,
+        patience=args.hamstar_patience,
+    )
+    train_series = data.train_df.sort_values("ds")["y"].to_numpy(dtype=np.float32)
+    val_series = data.val_df.sort_values("ds")["y"].to_numpy(dtype=np.float32)
+
+    t_fit0 = time.perf_counter()
+    model, fit_info = fit_hamstar(
+        train_series=train_series,
+        val_series=val_series,
+        config=cfg,
+        device=args.accelerator,
+        seed=args.seed,
+    )
+    fit_time = time.perf_counter() - t_fit0
+
+    t_inf0 = time.perf_counter()
+    preds = predict_hamstar(
+        model=model,
+        windows=windows,
+        seq_len=cfg.seq_len,
+        horizon=horizon,
+        device=args.accelerator,
+        batch_size=cfg.batch_size,
+    )
+    infer_time = time.perf_counter() - t_inf0
+
+    s_row, w_r, r_r = _evaluate_window_predictions(
+        dataset=dataset,
+        horizon=horizon,
+        model_name="HAMSTAR",
+        paradigm="Deep Learning (Hamiltonian)",
+        zero_shot=False,
+        windows=windows,
+        window_preds=preds,
+        fit_time_s=fit_time,
+        infer_time_s=infer_time,
+    )
+    print(
+        f"    ✅ {'HAMSTAR':15s} -> MSE: {s_row['MSE']:.4f} | MAE: {s_row['MAE']:.4f} "
+        f"(fit {fit_time:.2f}s + infer {infer_time:.2f}s, L={cfg.seq_len}, "
+        f"ep={fit_info['epochs_trained']})"
+    )
+    return s_row, w_r, r_r
+
+
 def run_chronos_for_horizon(
     pipeline: Any,
     dataset: str,
@@ -668,7 +749,24 @@ def main() -> None:
             window_rows.extend(w_n)
             horizon_residuals.extend(r_n)
 
-            # 3. Chronos-Bolt (Zero-Shot)
+            # 3. HAMSTAR (NeurIPS 2026)
+            if "hamstar" in pending_lower:
+                try:
+                    h_s, h_w, h_r = run_hamstar_for_horizon(
+                        dataset=dataset,
+                        horizon=horizon,
+                        season_length=season_len,
+                        data=data,
+                        windows=windows,
+                        args=args,
+                    )
+                    summary_rows.append(h_s)
+                    window_rows.extend(h_w)
+                    horizon_residuals.extend(h_r)
+                except Exception as exc:
+                    print(f"    ❌ Error running HAMSTAR on {dataset} H={horizon}: {exc}")
+
+            # 4. Chronos-Bolt (Zero-Shot)
             if "chronos-bolt" in pending_lower and chronos_pipeline is not None:
                 try:
                     c_s, c_w, c_r = run_chronos_for_horizon(
