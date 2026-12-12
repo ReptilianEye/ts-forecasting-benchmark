@@ -150,14 +150,12 @@ def paired_results(windows, residual_dirs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--metrics-dir", type=Path, default=Path("results/metrics"))
-    parser.add_argument("--additional-metrics-dir", type=Path)
+    parser.add_argument("--additional-metrics-dir", nargs="+", type=Path, default=[])
     parser.add_argument(
         "--output-dir", type=Path, default=Path("results/metrics/statistical_analysis")
     )
     args = parser.parse_args()
-    roots = [args.metrics_dir]
-    if args.additional_metrics_dir is not None:
-        roots.append(args.additional_metrics_dir)
+    roots = [args.metrics_dir, *args.additional_metrics_dir]
     windows = pd.concat(
         [pd.read_csv(root / "window_metrics.csv", parse_dates=["Cutoff_ds"]) for root in roots],
         ignore_index=True,

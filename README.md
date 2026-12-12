@@ -11,8 +11,8 @@ Witaj w repozytorium zespołu projektowego! Ten dokument zawiera wszystko, co ni
 Projekt ma na celu empiryczną weryfikację głośnej tezy z artykułu *DLinear* (Zeng et al., 2022): **czy złożone mechanizmy uwagi w architekturach Transformerowych są rzeczywiście niezbędne w szeregach czasowych**, czy też proste modele liniowe z dekompozycją trendu i sezonowości (DLinear, NLinear) osiągają zbliżoną lub lepszą dokładność przy wielokrotnie niższym koszcie obliczeniowym?
 
 W projekcie porównujemy 4 paradygmaty modelowania:
-1. **Klasyczne bazy statystyczne**: `AutoARIMA` / `SARIMA` oraz `SeasonalNaive` (poprzez `statsforecast`).
-2. **Głębokie modele bez uwagi (MLP / Linear Family)**: `N-BEATS`, `N-HiTS` oraz `DLinear` (poprzez `neuralforecast`).
+1. **Klasyczne bazy statystyczne**: `AutoARIMA` / `SARIMA`, `ETS` oraz `SeasonalNaive` (poprzez `statsforecast`).
+2. **Głębokie modele bez uwagi (MLP / Linear / Hamiltonian Family)**: `N-BEATS`, `N-HiTS`, `DLinear` (`neuralforecast`) oraz `HAMSTAR` (NeurIPS 2026 — hamiltonowskie rafinowanie międzyokresowe).
 3. **Nowoczesne Transformery (Attention Family)**: `PatchTST` (sub-series patching) oraz `iTransformer` (odwrócona uwaga między zmiennymi).
 4. **Modele Fundacyjne (Foundation Models / Zero-Shot)**: `Chronos-Bolt` (Amazon, ewaluacja bez dotrenowywania na zbiorze).
 
@@ -124,8 +124,7 @@ Wyniki są zapisywane po każdym `(zbiór, horyzont)` do:
 Testy DM, Wilcoxona, Friedmana + Nemenyi i diagram CD są dostępne w module
 `evaluation`. Format danych i przykłady opisano w [docs/STATISTICAL_TESTS.md](docs/STATISTICAL_TESTS.md).
 
-Benchmark obsługuje też dziewiąty model, ETS. Dodatkowy przebieg i wyniki
-porównania dziewięciu modeli opisano w [uzupełnieniu raportu](docs/STATISTICAL_TESTS.md#wyniki-rozszerzonego-benchmarku).
+Benchmark obsługuje też dziewiąty model (`ETS`) oraz dziesiąty model z NeurIPS 2026 (`HAMSTAR` w `src/ts_forecasting_benchmark/models/hamstar.py`, bez klasycznej uwagi Transformerowej — hamiltonowskie rafinowanie międzyokresowe). Wyniki rozszerzonego porównania 10 modeli opisano w [uzupełnieniu raportu](docs/STATISTICAL_TESTS.md#wyniki-rozszerzonego-benchmarku).
 
 ---
 
@@ -151,7 +150,7 @@ project/
 │   └── verify_datasets.py    # [SKRYPTY] Skrypt testujący integralność danych i loaderów
 └── src/ts_forecasting_benchmark/ # [KOD ŹRÓDŁOWY] Główny pakiet Python
     ├── data/                 # Loadery danych (PyTorch Dataset, split train/val/test, Monash .tsf)
-    ├── models/               # Architektury modeli (DLinear, NLinear, PatchTST, iTransformer)
+    ├── models/               # Architektury modeli (neural.py, statistical.py, hamstar.py)
     ├── evaluation/           # Obliczanie metryk (MSE, MAE, testy istotności statystycznej)
     └── utils/                # Reprodukowalność (seedowanie) i wybór akceleratora (MPS/CUDA/CPU)
 ```
@@ -241,6 +240,7 @@ Syntetyczne podsumowanie najważniejszych wniosków, matematycznych formulacji i
 4. **LinearTSModels** (2024): *"Are Linear Models Really Effective for Time Series Forecasting?"*
 5. **CATS** (2024): *"CATS: Enhancing Multivariate Time Series Forecasting by Cross-Attention"*
 6. **Forecast Evaluation** (2022): *"Evaluating Time Series Forecasting Models: An empirical study on performance estimation methods"*
+7. **HAMSTAR** (NeurIPS 2026): *"HAMSTAR: Hamiltonian Structured Inter-Period Refinement for Long-Term Time Series Forecasting"*
 
 ---
 

@@ -1,7 +1,7 @@
 # 📚 Przegląd Literatury i Analiza Artykułów Źródłowych
 > **Machine Learning Project 5**: *"Prognozowanie szeregów czasowych: czy mechanizm uwagi jest potrzebny?"*
 
-Dokument zawiera szczegółową analizę 6 kluczowych publikacji naukowych zgromadzonych w katalogu [`docs/papers/`](file:///Users/rzadkows/coding/studies/machine-learning/project/docs/papers). Każdy artykuł został zanalizowany pod kątem jego wkładu w odpowiedź na pytanie: **kiedy i w jakiej formie mechanizm uwagi (attention) przynosi realną korzyść w prognozowaniu szeregów czasowych.**
+Dokument zawiera szczegółową analizę kluczowych publikacji naukowych zgromadzonych w katalogu [`docs/papers/`](file:///Users/rzadkows/coding/studies/machine-learning/project/docs/papers) oraz pracy **HAMSTAR (NeurIPS 2026)** włączonej w ramach rozszerzenia benchmarku. Każdy artykuł został zanalizowany pod kątem jego wkładu w odpowiedź na pytanie: **kiedy i w jakiej formie mechanizm uwagi (attention) przynosi realną korzyść w prognozowaniu szeregów czasowych.**
 
 ---
 
@@ -12,7 +12,8 @@ Dokument zawiera szczegółową analizę 6 kluczowych publikacji naukowych zgrom
 4. [LinearTSModels (ICML 2024): An Analysis of Linear Time Series Forecasting Models](#4-lineartsmodels-icml-2024)
 5. [CATS (2024): Are Self-Attentions Effective for Time Series Forecasting?](#5-cats-2024)
 6. [Forecast Evaluation (2022): Common Pitfalls and Best Practices](#6-forecast-evaluation-2022)
-7. [Syntetyczna Macierz Porównawcza i Wnioski do Projektu](#7-syntetyczna-macierz-porównawcza)
+7. [HAMSTAR (NeurIPS 2026): Hamiltonian Structured Inter-Period Refinement](#7-hamstar-neurips-2026)
+8. [Syntetyczna Macierz Porównawcza i Wnioski do Projektu](#8-syntetyczna-macierz-porównawcza)
 
 ---
 
@@ -166,7 +167,23 @@ Ten artykuł (napisany przez twórców archiwum Monash) to "złoty standard" pop
 
 ---
 
-## 7. Syntetyczna Macierz Porównawcza
+## 7. HAMSTAR (NeurIPS 2026)
+**Pełny tytuł**: *HAMSTAR: Hamiltonian Structured Inter-Period Refinement for Long-Term Time Series Forecasting*  
+**Autorzy**: Jaeyo Chang, Seohyun Kim, Dong-Joon Lim (SKKU)  
+**Repozytorium**: [`HAMSTAR-NeurIPS/HAMSTAR`](https://github.com/HAMSTAR-NeurIPS/HAMSTAR) (licencja MIT) | **Implementacja w projekcie**: [`src/ts_forecasting_benchmark/models/hamstar.py`](file:///Users/rzadkows/coding/studies/machine-learning/project/src/ts_forecasting_benchmark/models/hamstar.py)
+
+### Główna Teza i Architektura
+HAMSTAR stanowi nowoczesną (2026) alternatywę dla Transformerów w LTSF, pokazując, że jawne modelowanie zależności międzyokresowych nie wymaga mechanizmu Self-Attention:
+* **Dekompozycja i wyrównanie okresowe**: Szereg jest normalizowany przez `RevIN`, dzielony na gładki trend (ekstrahowany przez średnią ruchomą i projektowany faktoryzowaną warstwą `SqrtProjection`) oraz składową sezonową dzieloną na $K$ okresów o długości `period_len`.
+* **Hamiltonowskie rafinowanie międzyokresowe (ICDM)**: Stan ukryty dzielony jest na parę kanoniczną $(q, p)$ i iteracyjnie aktualizowany symplektycznym schematem Störmera–Verleta pod wpływem wyuczonej symetrycznej dodatnio określonej macierzy sprzężeń międzyokresowych $A_{\text{eff}} = L L^\top + \alpha(q) u u^\top$.
+* **Stabilność bez uwagi**: Zachowanie struktury hamiltonowskiej stabilizuje propagację między kolejnymi okresami i tłumi szum bez kwadratowej uwagi pomiędzy wszystkimi punktami lub patchami.
+
+### Rola w Naszym Projekcie
+Dostarcza bezpośredniego sprawdzianu tezy projektowej na tle najnowszego stanu badań (NeurIPS 2026): w naszym 10-modelowym benchmarku `HAMSTAR` osiągnął 2. średnie MAE (`0,2279`), 3. średnie MSE (`0,1359`, wyprzedzając `PatchTST`) oraz 1. miejsce w średnich rangach Friedmana dla `H=96` i `H=336` bez użycia mechanizmu uwagi.
+
+---
+
+## 8. Syntetyczna Macierz Porównawcza
 
 Poniższa tabela podsumowuje, jak analizowane artykuły odpowiadają na główne pytanie projektu:
 
@@ -177,10 +194,11 @@ Poniższa tabela podsumowuje, jak analizowane artykuły odpowiadają na główne
 | **PatchTST** *(Nie 2023)* |  **TAK** (warunkowo) | W czasie, ale **na poziomie patchy** ($N = L/S$) | $O((L/S)^2)$ | Świetna jakość dla długich $L \ge 336$, modeluje dynamikę podszeregów | Brak jawnego modelowania korelacji międzykanałowych (CI) |
 | **iTransformer** *(Liu 2024)* |  **TAK** (w innej osi) | **Między zmiennymi** (cross-variate), nie w czasie | $O(C^2 + L)$ | Znakomity dla wielu zmiennych (np. Traffic $C=862$) | Słabszy, gdy liczba zmiennych jest mała (np. 1-7) |
 | **CATS** *(Kim 2024)* | ⚖️ **Tylko Cross-Attn** | **Między celem $H$ a historią $L$** (zero Self-Attn) | $O(H \times L)$ | Brak szumu z self-attention, mniej parametrów | Mniej uniwersalny poza zadaniem LTSF |
+| **HAMSTAR** *(Chang 2026)* | ❌ **NIE** | Brak (sprzężenie międzyokresowe Störmer–Verlet) | $O(K^2 + K \cdot d)$ ($K$ okresów) | Świetna dokładność dla `H <= 336` i niskie MAE bez uwagi | Dłuższy trening na CPU dla długiego okna `L=720` |
 
 ---
 
-## 8. Wnioski Końcowe dla Zespołu (Key Takeaways)
+## 9. Wnioski Końcowe dla Zespołu (Key Takeaways)
 
 1. **Odpowiedź brzmi: "To zależy od osi i reprezentacji tokenów"**:
    * Proste mechanizmy uwagi punkt po punkcie w czasie są gorsze niż DLinear.
