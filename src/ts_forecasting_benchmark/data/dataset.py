@@ -20,6 +20,8 @@ import torch
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import Dataset
 
+CANONICAL_DATASETS = ["ETTh1", "ETTm1", "Weather", "Electricity", "ETTh2", "ETTm2"]
+
 # Standard benchmark split ratios used in LTSF literature (Autoformer, Informer, PatchTST, DLinear)
 SPLIT_CONFIGS = {
     "ETTh1": {"train_ratio": 0.6, "val_ratio": 0.2, "test_ratio": 0.2, "freq": "1h", "season_length": 24},
@@ -106,7 +108,6 @@ class TimeSeriesBenchmarkDataset(Dataset):
         n_samples = len(data_raw)
         n_train = int(n_samples * train_ratio)
         n_val = int(n_samples * val_ratio)
-        n_test = n_samples - n_train - n_val
 
         # Indices with lookback overlap for validation and test
         if split == "train":

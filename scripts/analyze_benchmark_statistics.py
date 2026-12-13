@@ -150,18 +150,22 @@ def paired_results(windows, residual_dirs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--metrics-dir", type=Path, default=Path("results/metrics"))
-    parser.add_argument("--additional-metrics-dir", type=Path)
+    parser.add_argument(
+        "--additional-metrics-dir", action="extend", nargs="+", type=Path, default=[]
+    )
     parser.add_argument(
         "--output-dir", type=Path, default=Path("results/metrics/statistical_analysis")
     )
     args = parser.parse_args()
-    roots = [args.metrics_dir]
-    if args.additional_metrics_dir is not None:
-        roots.append(args.additional_metrics_dir)
+    roots = [args.metrics_dir, *args.additional_metrics_dir]
     windows = pd.concat(
         [pd.read_csv(root / "window_metrics.csv", parse_dates=["Cutoff_ds"]) for root in roots],
         ignore_index=True,
     )
+    if windows.duplicated(["Dataset", "Horizon", "Model", "Window_Idx"]).any():
+        raise ValueError(
+            "Duplicate (Dataset, Horizon, Model, Window_Idx) entries in window metrics"
+        )
     pairs, diagnostics, scores = paired_results(windows, [root / "residuals" for root in roots])
     omnibus, ranks, posthoc = [], [], []
     for horizon, by_dataset in scores.groupby(level="Horizon"):
