@@ -1,6 +1,7 @@
 """Data loading and preprocessing utilities for benchmark time series."""
 
 from ts_forecasting_benchmark.data.dataset import (
+    CANONICAL_DATASETS,
     SEASON_LENGTHS,
     SPLIT_CONFIGS,
     LongBenchmarkData,
@@ -23,6 +24,7 @@ from ts_forecasting_benchmark.data.monash_loader import (
 )
 
 __all__ = [
+    "CANONICAL_DATASETS",
     "download_dataset",
     "download_all_benchmarks",
     "BENCHMARK_URLS",

@@ -7,7 +7,7 @@ Runs multi-dataset, multi-horizon rolling-window evaluation across four model pa
 3. Deep Learning Attention / Transformers (NeuralForecast): PatchTST, iTransformer
 4. Foundation Model Zero-Shot (Chronos): Chronos-Bolt
 
-Datasets: ETTh1, ETTm1, Weather, Electricity
+Datasets: ETTh1, ETTm1, Weather, Electricity, ETTh2, ETTm2
 Horizons: H in {96, 192, 336, 720}
 
 Outputs saved to results/metrics/:
@@ -33,6 +33,7 @@ from statsforecast import StatsForecast
 from statsforecast.models import AutoARIMA, SeasonalNaive
 
 from ts_forecasting_benchmark.data import (
+    CANONICAL_DATASETS,
     RollingWindow,
     generate_rolling_windows,
     load_long_benchmark,
@@ -46,7 +47,6 @@ warnings.filterwarnings("ignore", category=UserWarning)
 logging.getLogger("pytorch_lightning").setLevel(logging.ERROR)
 logging.getLogger("lightning_fabric").setLevel(logging.ERROR)
 
-CANONICAL_DATASETS = ["ETTh1", "ETTm1", "Weather", "Electricity"]
 CANONICAL_HORIZONS = [96, 192, 336, 720]
 ALL_MODELS = [
     "SeasonalNaive",
@@ -77,6 +77,9 @@ def parse_args() -> argparse.Namespace:
         help="Forecast horizons H",
     )
     parser.add_argument("--target", type=str, default="OT", help="Target column name")
+    parser.add_argument(
+        "--arima-jobs", type=int, default=-1, help="AutoARIMA workers (-1 uses all CPUs)"
+    )
     parser.add_argument(
         "--models",
         nargs="+",
@@ -239,6 +242,7 @@ def run_statistical_models(
     season_length: int,
     windows: Sequence[RollingWindow],
     requested_models: set[str],
+    arima_jobs: int = -1,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     summaries, win_rows, res_rows = [], [], []
 
@@ -329,7 +333,7 @@ def run_statistical_models(
                     )
                 ],
                 freq=freq,
-                n_jobs=-1,
+                n_jobs=arima_jobs,
             )
             sf.fit(df=batched_ctx)
             pred_df = sf.predict(h=horizon)
@@ -623,6 +627,7 @@ def main() -> None:
                 season_length=season_len,
                 windows=windows,
                 requested_models=pending_lower,
+                arima_jobs=args.arima_jobs,
             )
             summary_rows.extend(stat_s)
             window_rows.extend(stat_w)

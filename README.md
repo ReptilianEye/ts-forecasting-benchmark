@@ -98,14 +98,14 @@ Pilot nadal korzysta ze swoich ustawień — nie wczytuje automatycznie tego pli
 
 ### Pełny benchmark LTSF (Rolling Window)
 
-Pełny benchmark ewaluuje wszystkie 8 modeli na zbiorach `ETTh1`, `ETTm1`, `Weather`
-oraz `Electricity` dla horyzontów $H \in \{96, 192, 336, 720\}$ przy użyciu okien
+Pełny benchmark porównuje 9 modeli na zbiorach `ETTh1`, `ETTm1`, `Weather`,
+`Electricity`, `ETTh2` i `ETTm2` dla horyzontów $H \in \{96, 192, 336, 720\}$ przy użyciu okien
 kroczących (`generate_rolling_windows` w `src/ts_forecasting_benchmark/data/dataset.py`)
 oraz dostrojonych hiperparametrów z `configs/best_params.yaml`:
 
 ```bash
-# Pełny benchmark (wszystkie 4 zbiory i 4 horyzonty, z opcją wznawiania --resume)
-uv run python scripts/run_full_benchmark.py --resume
+# Pełny benchmark w osobnym katalogu (6 zbiorów i 4 horyzonty)
+uv run python scripts/run_full_benchmark.py --output-dir results/metrics/full_run --resume
 
 # Szybki przebieg na wybranym zbiorze / horyzontach / modelach
 uv run python scripts/run_full_benchmark.py \
@@ -124,8 +124,32 @@ Wyniki są zapisywane po każdym `(zbiór, horyzont)` do:
 Testy DM, Wilcoxona, Friedmana + Nemenyi i diagram CD są dostępne w module
 `evaluation`. Format danych i przykłady opisano w [docs/STATISTICAL_TESTS.md](docs/STATISTICAL_TESTS.md).
 
-Benchmark obsługuje też dziewiąty model, ETS. Dodatkowy przebieg i wyniki
-porównania dziewięciu modeli opisano w [uzupełnieniu raportu](docs/STATISTICAL_TESTS.md#wyniki-rozszerzonego-benchmarku).
+Wyniki dla pierwszych czterech zbiorów znajdują się w `results/metrics/` i podkatalogu
+`ets/`. [Uzupełnienie raportu](docs/STATISTICAL_TESTS.md#wyniki-rozszerzonego-benchmarku)
+opisuje analizę dla tych czterech zbiorów. [Raport końcowy](notebooks/final_evaluation_report.ipynb)
+zawiera też porównanie na sześciu zbiorach oraz wyniki strojenia.
+
+### Dodatkowe zbiory i porównanie strojenia
+
+```bash
+uv run python scripts/run_full_benchmark.py --datasets ETTh2 ETTm2 --accelerator cpu --arima-jobs 1 --output-dir results/metrics/extended --resume
+uv run python scripts/analyze_benchmark_statistics.py --additional-metrics-dir results/metrics/ets results/metrics/extended --output-dir results/metrics/extended/statistical_analysis
+uv run python scripts/compare_tuning.py
+```
+
+Wznowienie korzysta z istniejących wyników. Do nowego pomiaru wybierz pusty
+katalog wyjściowy. ETTh2 i ETTm2 mają odpowiednio krok godzinowy i 15-minutowy,
+podział chronologiczny 60/20/20 oraz okres dobowy 24 i 96 obserwacji.
+
+`compare_tuning.py` porównuje pełny GridSearch z TPE i MedianPruner w Optunie
+na ETTh1 dla DLinear i NHITS. Obie metody dostają po 12 prób na model dla każdego z trzech ziaren (42, 43 i 44)
+z tymi samymi wartościami długości historii i tempa uczenia. GridSampler
+odwiedza każdą kombinację raz, TPE może powtarzać próby. Każda próba trwa
+do 100 kroków z walidacją co 25 kroków. Zwycięzcę wskazuje końcowe MSE
+walidacyjne ukończonej próby. Tylko ten model trafia do oceny na oknach testowych.
+W `results/metrics/tuning/` plik `trials.csv` pokazuje przebieg zbieżności,
+a `comparison.csv` zawiera czasy, wybrane parametry i błędy. Parametry
+`--models`, `--dataset`, `--horizon`, `--seed` i `--output-dir` pozwalają powtórzyć eksperyment.
 
 ---
 

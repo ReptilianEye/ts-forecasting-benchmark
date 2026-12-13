@@ -70,6 +70,12 @@ def objective(trial, model_name, frame, val_size, freq, args):
     params = suggest_params(trial, model_name)
     params.update(h=args.horizon, max_steps=args.max_steps, random_seed=args.seed)
     trial.set_user_attr("model_params", params)
+    nf = fit_candidate(model_name, params, frame, val_size, freq, args, trial)
+    return float(nf.models[0].valid_trajectories[-1][1])
+
+
+def fit_candidate(model_name, params, frame, val_size, freq, args, trial):
+    """Train one candidate with a held-out validation tail and trial reporting."""
     model = MODELS[model_name](
         **params,
         loss=MSE(),
@@ -87,7 +93,7 @@ def objective(trial, model_name, frame, val_size, freq, args):
     nf = NeuralForecast(models=[model], freq=freq)
     nf.models[0].trainer_kwargs["callbacks"] = [ValidationPruner(trial)]
     nf.fit(df=frame, val_size=val_size)
-    return float(nf.models[0].valid_trajectories[-1][1])
+    return nf
 
 
 def parse_args():
